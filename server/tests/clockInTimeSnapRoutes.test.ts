@@ -13,7 +13,7 @@ afterEach(() => {
   setPostgresPoolOverride(undefined);
 });
 
-const createApp = () => {
+const createApp = (franchiseId = 7) => {
   const now = new Date().toISOString();
   const app = express();
   app.use(express.json());
@@ -22,7 +22,7 @@ const createApp = () => {
       session: { auth: Record<string, unknown>; save: (callback?: (error?: Error) => void) => void };
     }).session = {
       auth: {
-        accountType: 'TUTOR', accountId: 42, franchiseId: 7,
+        accountType: 'TUTOR', accountId: 42, franchiseId,
         displayName: 'Time Snap Tutor', createdAt: now, lastSeenAt: now
       },
       save: (callback) => callback?.()
@@ -48,8 +48,8 @@ const withServer = async <T>(app: express.Express, run: (baseUrl: string) => Pro
   }
 };
 
-const payrollSettingsRow = (clockInTimeSnapEnabled: boolean) => ({
-  franchiseid: 7,
+const payrollSettingsRow = (clockInTimeSnapEnabled: boolean, franchiseId = 7) => ({
+  franchiseid: franchiseId,
   policytype: 'strict_approval',
   timezone: 'America/Los_Angeles',
   pay_period_type: 'weekly',
@@ -63,17 +63,19 @@ const payrollSettingsRow = (clockInTimeSnapEnabled: boolean) => ({
 });
 
 const createClockInHarness = (options: {
+  franchiseId?: number;
   clockInTimeSnapEnabled: boolean;
   missingAttestationWeekEnd?: string;
   usePostgresDateParser?: boolean;
 }) => {
+  const franchiseId = options.franchiseId ?? 7;
   const workDate = '2026-08-01';
   const databaseWorkDate = options.usePostgresDateParser
     ? types.getTypeParser(types.builtins.DATE)(workDate)
     : workDate;
   let day: TimeEntryDayRow = {
     id: 55,
-    franchiseid: 7,
+    franchiseid: franchiseId,
     tutorid: 42,
     work_date: databaseWorkDate,
     timezone: 'America/Los_Angeles',
@@ -153,7 +155,7 @@ const createClockInHarness = (options: {
   setPostgresPoolOverride({
     async query(sqlText: string, params: unknown[] = []) {
       if (sqlText.includes('franchise_payroll_settings')) {
-        return { rowCount: 1, rows: [payrollSettingsRow(options.clockInTimeSnapEnabled)] };
+        return { rowCount: 1, rows: [payrollSettingsRow(options.clockInTimeSnapEnabled, franchiseId)] };
       }
       if (sqlText.includes('FROM franchise_pay_period_overrides')) {
         return { rowCount: 0, rows: [] };
@@ -188,7 +190,7 @@ const createClockInHarness = (options: {
           scheduleQueries += 1;
           return {
             recordset: [{
-              FranchiseID: 7,
+              FranchiseID: franchiseId,
               TutorID: 42,
               WorkDate: workDate,
               TimeID: 10,
@@ -201,7 +203,7 @@ const createClockInHarness = (options: {
   } as never);
 
   return {
-    app: createApp(),
+    app: createApp(franchiseId),
     insertedStartAt: () => insertedStartAt,
     auditMetadata: () => auditMetadata,
     scheduleQueries: () => scheduleQueries,
@@ -312,6 +314,18 @@ test('clock state accepts PostgreSQL DATE parser output for an active entry day'
     assert.equal(body.state?.clockState, 1);
     assert.equal(body.state?.openSessionId, 99);
   });
+});
+
+test('mandatory Time Snap rounds a 3:59 PM clock-in even with a disabled stored flag', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-08-01T22:59:19.000Z') });
+  const harness = createClockInHarness({ franchiseId: 15, clockInTimeSnapEnabled: false });
+  await withServer(harness.app, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/clock/me/in`, { method: 'POST' });
+    assert.equal(response.status, 201);
+  });
+  assert.equal(harness.insertedStartAt(), '2026-08-01T23:00:00.000Z');
+  assert.equal(harness.auditMetadata()?.detectedAt, '2026-08-01T22:59:00.000Z');
+  assert.equal(harness.auditMetadata()?.timeSnapApplied, true);
 });
 
 test('disabled Time Snap records the actual minute without querying schedules', async (t) => {
