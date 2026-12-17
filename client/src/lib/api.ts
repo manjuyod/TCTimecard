@@ -152,6 +152,7 @@ export interface FranchiseSettings {
   franchiseId: number;
   autoClockOutEnabled: boolean;
   clockInTimeSnapEnabled: boolean;
+  clockInTimeSnapRequired: boolean;
   timeOffNoticeRequired: boolean;
   ptoEnabled: boolean;
   ptoFirstActivatedAt: string | null;

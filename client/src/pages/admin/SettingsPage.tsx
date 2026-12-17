@@ -42,6 +42,7 @@ export function SettingsPage(): JSX.Element {
   const [payrollAppliedFranchiseId, setPayrollAppliedFranchiseId] = useState<number | null>(null);
   const loadVersionRef = useRef(0);
   const [clockInTimeSnapEnabled, setClockInTimeSnapEnabled] = useState(false);
+  const [clockInTimeSnapRequired, setClockInTimeSnapRequired] = useState(false);
   const [timeOffNoticeRequired, setTimeOffNoticeRequired] = useState(true);
   const [ptoEnabled, setPtoEnabled] = useState(false);
   const [ptoFirstActivatedAt, setPtoFirstActivatedAt] = useState<string | null>(null);
@@ -68,6 +69,7 @@ export function SettingsPage(): JSX.Element {
 
   const selectedFranchiseId = resolveFranchiseId();
   const generalSettingsScopeApplied = generalAppliedFranchiseId !== null && selectedFranchiseId === generalAppliedFranchiseId;
+  const timeSnapDisabled = autoLoading || autoSaving || !generalSettingsScopeApplied || clockInTimeSnapRequired;
   const payrollSettingsScopeApplied = payrollAppliedFranchiseId !== null && selectedFranchiseId === payrollAppliedFranchiseId;
 
   const load = async (forcedFranchiseId?: number | null) => {
@@ -92,6 +94,7 @@ export function SettingsPage(): JSX.Element {
       .then((general) => {
         if (loadVersionRef.current !== loadVersion) return;
         setClockInTimeSnapEnabled(general.clockInTimeSnapEnabled);
+        setClockInTimeSnapRequired(general.clockInTimeSnapRequired);
         setTimeOffNoticeRequired(general.timeOffNoticeRequired);
         setPtoEnabled(general.ptoEnabled);
         setPtoFirstActivatedAt(general.ptoFirstActivatedAt);
@@ -158,6 +161,7 @@ export function SettingsPage(): JSX.Element {
   };
 
   const saveTimeSnapSettings = async () => {
+    if (clockInTimeSnapRequired) return;
     const franchiseId = generalAppliedFranchiseId;
     if (franchiseId === null || selectedFranchiseId !== franchiseId) {
       setAutoError('Apply a valid Franchise ID before saving.');
@@ -172,6 +176,7 @@ export function SettingsPage(): JSX.Element {
         clockInTimeSnapEnabled
       });
       setClockInTimeSnapEnabled(settings.clockInTimeSnapEnabled);
+      setClockInTimeSnapRequired(settings.clockInTimeSnapRequired);
       toast.success('Time Snap updated');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to update Time Snap';
@@ -230,7 +235,7 @@ export function SettingsPage(): JSX.Element {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold text-slate-900">Settings</h1>
+        <h1 className="text-2xl font-semibold text-foreground">Settings</h1>
         <p className="text-sm text-muted-foreground">Configure franchise-wide timekeeping, time off, and payroll settings.</p>
       </div>
 
@@ -265,19 +270,38 @@ export function SettingsPage(): JSX.Element {
       <Card>
         <CardHeader>
           <CardTitle>Time Snap</CardTitle>
-          <CardDescription>Configure neutral quarter-hour clock-in and clock-out rounding for every tutor in this franchise.</CardDescription>
+          <CardDescription id="time-snap-description">
+            {clockInTimeSnapRequired && generalSettingsScopeApplied
+              ? 'Time Snap is required for this franchise.'
+              : 'Configure quarter-hour rounding for every tutor in this franchise.'}
+          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">
-          <label className="flex items-center justify-between gap-4 rounded-lg border p-4">
+          <label className="flex items-center justify-between gap-4 rounded-lg border p-4 has-[:disabled]:cursor-not-allowed has-[:disabled]:bg-muted has-[:disabled]:text-muted-foreground">
             <span>
               <span className="block text-sm font-semibold">Time Snap</span>
-              <span className="block text-sm text-muted-foreground">Clock-ins and clock-outs round to the nearest quarter-hour: minutes 0–7 round down and minutes 8–14 round up.</span>
+              <span className="block text-sm text-muted-foreground">Clock-ins and clock-outs round to the nearest quarter-hour. Minutes 0–7 round down and minutes 8–14 round up.</span>
             </span>
-            <input type="checkbox" role="switch" aria-label="Time Snap" checked={clockInTimeSnapEnabled} onChange={(event) => setClockInTimeSnapEnabled(event.target.checked)} disabled={autoLoading || autoSaving} />
+            <input
+              type="checkbox"
+              role="switch"
+              aria-label="Time Snap"
+              aria-describedby="time-snap-description"
+              className="size-4 shrink-0 disabled:cursor-not-allowed disabled:grayscale"
+              checked={clockInTimeSnapEnabled}
+              onChange={(event) => setClockInTimeSnapEnabled(event.target.checked)}
+              disabled={timeSnapDisabled}
+            />
           </label>
           <InlineError message={autoError} />
           <div className="flex justify-end">
-            <Button onClick={() => void saveTimeSnapSettings()} disabled={autoLoading || autoSaving || !generalSettingsScopeApplied}>{autoSaving ? 'Saving...' : 'Save Time Snap'}</Button>
+            <Button
+              variant={clockInTimeSnapRequired ? 'subtle' : 'default'}
+              onClick={() => void saveTimeSnapSettings()}
+              disabled={timeSnapDisabled}
+            >
+              {autoSaving ? 'Saving...' : 'Save Time Snap'}
+            </Button>
           </div>
         </CardContent>
       </Card>

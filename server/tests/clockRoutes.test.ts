@@ -11,7 +11,7 @@ afterEach(() => {
   setPostgresPoolOverride(undefined);
 });
 
-const createApp = () => {
+const createApp = (franchiseId = 7) => {
   const now = new Date().toISOString();
   const app = express();
   app.use((req, _res, next) => {
@@ -21,7 +21,7 @@ const createApp = () => {
       auth: {
         accountType: 'TUTOR',
         accountId: 42,
-        franchiseId: 7,
+        franchiseId,
         displayName: 'Test Tutor',
         createdAt: now,
         lastSeenAt: now
@@ -51,6 +51,7 @@ const withServer = async <T>(app: express.Express, fn: (baseUrl: string) => Prom
 };
 
 type ClockOutHarnessOptions = {
+  franchiseId?: number;
   openSession?: boolean;
   activeBreak?: boolean;
   storedSnapshot?: boolean;
@@ -67,6 +68,7 @@ type ClockOutHarnessOptions = {
 };
 
 const createClockOutHarness = (options: ClockOutHarnessOptions = {}) => {
+  const franchiseId = options.franchiseId ?? 7;
   const timezone = options.timezone ?? 'UTC';
   const workDate = options.workDate ?? DateTime.now().setZone(timezone).toISODate();
   assert.ok(workDate);
@@ -76,7 +78,7 @@ const createClockOutHarness = (options: ClockOutHarnessOptions = {}) => {
     : `${workDate}T08:00:00.000Z`);
   const scheduleSnapshot = {
     version: 1 as const,
-    franchiseId: 7,
+    franchiseId,
     tutorId: 42,
     workDate,
     timezone,
@@ -86,7 +88,7 @@ const createClockOutHarness = (options: ClockOutHarnessOptions = {}) => {
   };
   let day: TimeEntryDayRow = {
     id: 55,
-    franchiseid: 7,
+    franchiseid: franchiseId,
     tutorid: 42,
     work_date: workDate,
     timezone,
@@ -106,7 +108,7 @@ const createClockOutHarness = (options: ClockOutHarnessOptions = {}) => {
     id: 77,
     entry_day_id: day.id,
     time_entry_session_id: openSession?.id ?? null,
-    franchiseid: 7,
+    franchiseid: franchiseId,
     tutorid: 42,
     break_type: 'lunch',
     pay_treatment: 'unpaid',
@@ -133,9 +135,9 @@ const createClockOutHarness = (options: ClockOutHarnessOptions = {}) => {
         return { rowCount: 0, rows: [] };
       }
       if (sqlText.includes('FROM public.franchise_payroll_settings')) {
-        assert.deepEqual(params, [7]);
+        assert.deepEqual(params, [franchiseId]);
         return { rowCount: 1, rows: [{
-          franchiseid: 7, auto_clock_out_enabled: false,
+          franchiseid: franchiseId, auto_clock_out_enabled: false,
           clock_in_time_snap_enabled: options.clockInTimeSnapEnabled ?? false,
           time_off_notice_required: true
         }] };
@@ -213,7 +215,7 @@ const createClockOutHarness = (options: ClockOutHarnessOptions = {}) => {
         return {
           rowCount: 1,
           rows: [{
-            franchiseid: 7,
+            franchiseid: franchiseId,
             policytype: 'strict_approval',
             timezone,
             pay_period_type: 'weekly',
@@ -239,7 +241,7 @@ const createClockOutHarness = (options: ClockOutHarnessOptions = {}) => {
   } as never);
 
   return {
-    app: createApp(), queries, transactions, mutations, timezone, workDate, dayId: day.id,
+    app: createApp(franchiseId), queries, transactions, mutations, timezone, workDate, dayId: day.id,
     savedEndAt: () => savedEndAt, clockOutAudits, savedComparison: () => day.comparison
   };
 };
@@ -530,6 +532,20 @@ test('Time Snap applies quarter-hour rounding to saved clock-outs, totals, and a
       assert.equal(harness.transactions[harness.transactions.length - 1], 'COMMIT');
     });
   }
+});
+
+test('mandatory Time Snap rounds a clock-out six minutes past the hour despite a disabled stored flag', async () => {
+  const harness = createClockOutHarness({
+    franchiseId: 15, workDate: '2026-09-15', clockInTimeSnapEnabled: false,
+    detectedEndAt: '2026-09-15T14:06:00.000Z'
+  });
+  await withServer(harness.app, async (baseUrl) => {
+    const response = await fetch(`${baseUrl}/api/clock/me/out`, { method: 'POST' });
+    assert.equal(response.status, 200);
+  });
+  assert.equal(harness.savedEndAt(), '2026-09-15T14:00:00.000Z');
+  assert.equal(harness.clockOutAudits[0]?.detectedAt, '2026-09-15T14:06:00.000Z');
+  assert.equal(harness.clockOutAudits[0]?.timeSnapApplied, true);
 });
 
 test('disabled Time Snap preserves the actual clock-out minute and total', async () => {
