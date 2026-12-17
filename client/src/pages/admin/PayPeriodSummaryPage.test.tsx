@@ -8,16 +8,126 @@ import {
 } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PayPeriodSummaryPage } from './PayPeriodSummaryPage';
+
+let sessionFranchiseId = 77;
 vi.mock('../../providers/AuthProvider', () => ({
   useAuth: () => ({
-    session: { accountType: 'ADMIN', accountId: 100, franchiseId: 77 },
+    session: { accountType: 'ADMIN', accountId: 100, franchiseId: sessionFranchiseId },
   }),
 }));
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   cleanup();
+  sessionFranchiseId = 77;
   globalThis.fetch = originalFetch;
 });
+
+const franchise15Summary = {
+  payPeriod: {
+    franchiseId: 15,
+    timezone: 'UTC',
+    periodType: 'semimonthly',
+    startDate: '2026-09-01',
+    endDate: '2026-09-15',
+    startAt: '2026-09-01T00:00:00Z',
+    endAt: '2026-09-16T00:00:00Z',
+    source: 'computed',
+    overrideId: null,
+    resolvedForDate: '2026-09-05',
+  },
+  rows: [
+    {
+      tutorId: 88,
+      firstName: 'Alex',
+      lastName: 'Rivera',
+      reportedCrmHours: 3,
+      loggedHours: 3,
+    },
+  ],
+};
+
+it('applies the entered franchise and keeps the displayed scope while editing filters', async () => {
+  sessionFranchiseId = 1;
+  const requests: string[] = [];
+  globalThis.fetch = async (input) => {
+    requests.push(String(input));
+    return new Response(JSON.stringify(franchise15Summary));
+  };
+  render(<PayPeriodSummaryPage />);
+  const franchise = screen.getByPlaceholderText('e.g. 101');
+  fireEvent.change(franchise, { target: { value: '15' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  await screen.findByText('Rivera, Alex');
+  const summary = '/api/hours/admin/pay-period/summary?franchiseId=15';
+  expect(requests).toEqual([summary]);
+
+  fireEvent.change(franchise, { target: { value: '26' } });
+  fireEvent.click(screen.getByLabelText('Custom date'));
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByText('Rivera, Alex');
+  expect(requests).toEqual([summary, summary]);
+  expect(screen.getByText(/Franchise 15.*Sep 1, 2026.*Sep 15, 2026/)).toBeInTheDocument();
+});
+
+it('refreshes the first draft, then keeps the successful franchise and date after a failed switch', async () => {
+  sessionFranchiseId = 1;
+  const requests: string[] = [];
+  globalThis.fetch = async (input) => {
+    const path = String(input);
+    requests.push(path);
+    if (path.includes('franchiseId=26')) {
+      return new Response(JSON.stringify({ error: 'Report unavailable' }), { status: 503 });
+    }
+    return new Response(JSON.stringify(franchise15Summary));
+  };
+  render(<PayPeriodSummaryPage />);
+  const franchise = screen.getByPlaceholderText('e.g. 101');
+  fireEvent.change(franchise, { target: { value: '15' } });
+  fireEvent.click(screen.getByLabelText('Custom date'));
+  fireEvent.change(screen.getByPlaceholderText('YYYY-MM-DD'), { target: { value: '2026-09-05' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByText('Rivera, Alex');
+  const summary = '/api/hours/admin/pay-period/summary?franchiseId=15&forDate=2026-09-05';
+  expect(requests).toEqual([summary]);
+
+  fireEvent.change(franchise, { target: { value: '26' } });
+  fireEvent.click(screen.getByLabelText('Current'));
+  fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+  await screen.findByText('Report unavailable');
+  expect(screen.getByText(/Franchise 15.*Sep 1, 2026/)).toBeInTheDocument();
+  expect(screen.getByText('Rivera, Alex')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await screen.findByText('Rivera, Alex');
+  fireEvent.focus(window);
+  await screen.findByText('Rivera, Alex');
+  expect(requests).toEqual([
+    summary,
+    '/api/hours/admin/pay-period/summary?franchiseId=26',
+    summary,
+    summary,
+  ]);
+});
+
+it.each(['', '0', '-1', '1.5', 'abc', '9007199254740992'])(
+  'rejects invalid franchise ID "%s" before requesting a report',
+  async (value) => {
+    sessionFranchiseId = 1;
+    const requests: string[] = [];
+    globalThis.fetch = async (input) => {
+      requests.push(String(input));
+      return new Response(JSON.stringify(franchise15Summary));
+    };
+    render(<PayPeriodSummaryPage />);
+    fireEvent.change(screen.getByPlaceholderText('e.g. 101'), { target: { value } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
+    });
+    expect(requests).toEqual([]);
+    expect(screen.getByText(/Franchise ID must be a positive integer/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Apply filters' })).toBeEnabled();
+  },
+);
+
 it('refreshes counted hours when returning to the summary after a correction', async () => {
   let summaries = 0;
   globalThis.fetch = async () => {
@@ -83,6 +193,8 @@ it('focus cannot supersede an explicit Previous-period selection still resolving
   };
   render(<PayPeriodSummaryPage />);
   await screen.findByText('Rivera, Alex');
+  expect(screen.queryByPlaceholderText('e.g. 101')).not.toBeInTheDocument();
+  expect(requests[0]).toBe('/api/hours/admin/pay-period/summary?franchiseId=77');
   fireEvent.click(screen.getByLabelText('Previous'));
   fireEvent.click(screen.getByRole('button', { name: 'Apply filters' }));
   await waitFor(() => expect(resolveCurrent).toBeTypeOf('function'));
