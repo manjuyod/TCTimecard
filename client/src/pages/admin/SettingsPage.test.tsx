@@ -24,12 +24,14 @@ afterEach(() => {
 const installSettingsFetch = ({
   autoClockOutEnabled = false,
   clockInTimeSnapEnabled = false,
+  requiredFranchiseId,
   timeOffNoticeRequired = true,
   ptoEnabled = false,
   payPeriodType = 'biweekly'
 }: {
   autoClockOutEnabled?: boolean;
   clockInTimeSnapEnabled?: boolean;
+  requiredFranchiseId?: number;
   timeOffNoticeRequired?: boolean;
   ptoEnabled?: boolean;
   payPeriodType?: 'weekly' | 'biweekly';
@@ -39,8 +41,13 @@ const installSettingsFetch = ({
     const path = String(input);
     calls.push({ path, init });
     if (path.startsWith('/api/admin/settings')) {
+      const franchiseId = init?.body
+        ? JSON.parse(String(init.body)).franchiseId
+        : Number(new URL(path, 'http://localhost').searchParams.get('franchiseId'));
+      const clockInTimeSnapRequired = franchiseId === requiredFranchiseId;
       return new Response(JSON.stringify({
-        settings: { franchiseId: 77, autoClockOutEnabled, clockInTimeSnapEnabled, timeOffNoticeRequired,
+        settings: { franchiseId, autoClockOutEnabled, clockInTimeSnapRequired,
+          clockInTimeSnapEnabled: clockInTimeSnapRequired || clockInTimeSnapEnabled, timeOffNoticeRequired,
           ptoEnabled, ptoFirstActivatedAt: ptoEnabled ? '2026-01-01T00:00:00Z' : null,
           ptoLastSuccessfulSyncAt: ptoEnabled ? '2026-08-20T12:00:00Z' : null }
       }), { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -131,6 +138,32 @@ describe('admin settings page', () => {
     });
     expect(screen.getByText(/nearest quarter-hour/i)).toBeInTheDocument();
     expect(screen.getByText(/choose how recurring pay periods/i)).toBeInTheDocument();
+  });
+
+  it('locks Time Snap only for the applied required franchise and leaves other settings editable', async () => {
+    const calls = installSettingsFetch({ requiredFranchiseId: 15 });
+    render(<MemoryRouter><SettingsPage /></MemoryRouter>);
+    const control = screen.getByRole('switch', { name: 'Time Snap' });
+    const save = screen.getByRole('button', { name: 'Save Time Snap' });
+    const selector = screen.getByLabelText(/franchise id/i);
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.change(selector, { target: { value: '15' } });
+    expect(control).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(control).toBeChecked());
+    expect(control).toBeDisabled();
+    expect(control).toHaveAccessibleDescription(/required for this franchise/i);
+    expect(save).toBeDisabled();
+    expect(screen.getByRole('button', { name: /save time off settings/i })).toBeEnabled();
+    fireEvent.click(save);
+    expect(calls.some((call) => call.init?.method === 'PATCH')).toBe(false);
+
+    fireEvent.change(selector, { target: { value: '77' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(control).toBeEnabled());
+    expect(control).not.toBeChecked();
+    expect(save).toBeEnabled();
+    expect(screen.queryByText(/required for this franchise/i)).not.toBeInTheDocument();
   });
 
   it('does not save Time Snap under an unapplied franchise ID', async () => {
