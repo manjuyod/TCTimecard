@@ -3,10 +3,13 @@ import { getPostgresPool } from '../db/postgres';
 
 type Queryable = Pick<Pool | PoolClient, 'query'>;
 
+const TIME_SNAP_REQUIRED_FRANCHISE_IDS = new Set([6, 11, 15, 16, 57, 60, 103, 110]);
+
 export interface FranchiseSettings {
   franchiseId: number;
   autoClockOutEnabled: boolean;
   clockInTimeSnapEnabled: boolean;
+  clockInTimeSnapRequired: boolean;
   timeOffNoticeRequired: boolean;
 }
 
@@ -24,12 +27,17 @@ type FranchiseSettingsRow = {
   time_off_notice_required: boolean;
 };
 
-const mapRow = (row: FranchiseSettingsRow): FranchiseSettings => ({
-  franchiseId: Number(row.franchiseid),
-  autoClockOutEnabled: row.auto_clock_out_enabled === true,
-  clockInTimeSnapEnabled: row.clock_in_time_snap_enabled === true,
-  timeOffNoticeRequired: row.time_off_notice_required !== false
-});
+const mapRow = (row: FranchiseSettingsRow): FranchiseSettings => {
+  const franchiseId = Number(row.franchiseid);
+  const clockInTimeSnapRequired = TIME_SNAP_REQUIRED_FRANCHISE_IDS.has(franchiseId);
+  return {
+    franchiseId,
+    autoClockOutEnabled: row.auto_clock_out_enabled === true,
+    clockInTimeSnapEnabled: clockInTimeSnapRequired || row.clock_in_time_snap_enabled === true,
+    clockInTimeSnapRequired,
+    timeOffNoticeRequired: row.time_off_notice_required !== false
+  };
+};
 
 export const getFranchiseSettings = async (
   franchiseId: number,
@@ -42,20 +50,23 @@ export const getFranchiseSettings = async (
       LIMIT 1`,
     [franchiseId]
   );
-  return result.rowCount
-    ? mapRow(result.rows[0])
-    : {
-        franchiseId,
-        autoClockOutEnabled: false,
-        clockInTimeSnapEnabled: false,
-        timeOffNoticeRequired: true
-      };
+  return mapRow(result.rows[0] ?? {
+    franchiseid: franchiseId,
+    auto_clock_out_enabled: false,
+    clock_in_time_snap_enabled: false,
+    time_off_notice_required: true
+  });
 };
 
 export const updateFranchiseSettings = async (
   input: FranchiseSettingsPatch,
   db: Queryable = getPostgresPool()
 ): Promise<FranchiseSettings> => {
+  const snapRequired = TIME_SNAP_REQUIRED_FRANCHISE_IDS.has(input.franchiseId);
+  if (snapRequired && input.clockInTimeSnapEnabled === false) {
+    throw Object.assign(new Error('Time Snap is required for this franchise.'), { status: 409 });
+  }
+
   const result = await db.query<FranchiseSettingsRow>(
     `INSERT INTO public.franchise_payroll_settings
        (franchiseid, auto_clock_out_enabled, clock_in_time_snap_enabled, time_off_notice_required, updatedat)
@@ -69,7 +80,7 @@ export const updateFranchiseSettings = async (
     [
       input.franchiseId,
       input.autoClockOutEnabled ?? null,
-      input.clockInTimeSnapEnabled ?? null,
+      snapRequired ? true : input.clockInTimeSnapEnabled ?? null,
       input.timeOffNoticeRequired ?? null
     ]
   );

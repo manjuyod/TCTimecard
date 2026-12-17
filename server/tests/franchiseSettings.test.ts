@@ -14,8 +14,23 @@ test('missing franchise settings keep automatic features disabled and require ti
     franchiseId: 77,
     autoClockOutEnabled: false,
     clockInTimeSnapEnabled: false,
+    clockInTimeSnapRequired: false,
     timeOffNoticeRequired: true
   });
+});
+
+test('mandatory franchises always snap, including missing settings and stale disabled rows', async () => {
+  for (const franchiseId of [6, 11, 15, 16, 57, 60, 103, 110]) {
+    for (const rows of [[], [{
+      franchiseid: franchiseId, auto_clock_out_enabled: false,
+      clock_in_time_snap_enabled: false, time_off_notice_required: true
+    }]]) {
+      const db = { query: async () => ({ rowCount: rows.length, rows }) };
+      const settings = await getFranchiseSettings(franchiseId, db as never);
+      assert.equal(settings.clockInTimeSnapEnabled, true, `franchise ${franchiseId}`);
+      assert.equal(settings.clockInTimeSnapRequired, true, `franchise ${franchiseId}`);
+    }
+  }
 });
 
 test('stored franchise settings flags are mapped from PostgreSQL', async () => {
@@ -35,6 +50,7 @@ test('stored franchise settings flags are mapped from PostgreSQL', async () => {
     franchiseId: 77,
     autoClockOutEnabled: true,
     clockInTimeSnapEnabled: true,
+    clockInTimeSnapRequired: false,
     timeOffNoticeRequired: false
   });
 });
@@ -70,6 +86,7 @@ test('partial settings update preserves omitted values atomically', async () => 
     franchiseId: 77,
     autoClockOutEnabled: true,
     clockInTimeSnapEnabled: true,
+    clockInTimeSnapRequired: false,
     timeOffNoticeRequired: false
   });
 });

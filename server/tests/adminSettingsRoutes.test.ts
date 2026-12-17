@@ -108,6 +108,7 @@ test('admin reads and enables auto clock-out for the scoped franchise', async ()
         franchiseId: 77,
         autoClockOutEnabled: false,
         clockInTimeSnapEnabled: false,
+        clockInTimeSnapRequired: false,
         timeOffNoticeRequired: true,
         ptoEnabled: false,
         ptoFirstActivatedAt: null,
@@ -129,6 +130,7 @@ test('admin reads and enables auto clock-out for the scoped franchise', async ()
         franchiseId: 77,
         autoClockOutEnabled: true,
         clockInTimeSnapEnabled: false,
+        clockInTimeSnapRequired: false,
         timeOffNoticeRequired: true,
         ptoEnabled: false,
         ptoFirstActivatedAt: null,
@@ -163,6 +165,7 @@ test('admin enables Time Snap without changing auto clock-out', async () => {
         franchiseId: 77,
         autoClockOutEnabled: true,
         clockInTimeSnapEnabled: true,
+        clockInTimeSnapRequired: false,
         timeOffNoticeRequired: false,
         ptoEnabled: false,
         ptoFirstActivatedAt: null,
@@ -197,6 +200,7 @@ test('admin disables time-off notice without changing automatic timekeeping', as
         franchiseId: 77,
         autoClockOutEnabled: true,
         clockInTimeSnapEnabled: true,
+        clockInTimeSnapRequired: false,
         timeOffNoticeRequired: false,
         ptoEnabled: false,
         ptoFirstActivatedAt: null,
@@ -208,6 +212,51 @@ test('admin disables time-off notice without changing automatic timekeeping', as
         ptoLastDiscoveryError: null
       }
     });
+  });
+});
+
+test('mandatory Time Snap follows the enforced scope and rejects the whole disable patch', async () => {
+  const harness = createPool([]);
+  setPostgresPoolOverride(harness.pool as never);
+  await withServer(createApp({ accountType: 'ADMIN', accountId: 30, franchiseId: 15 }), async (baseUrl) => {
+    const get = await fetch(`${baseUrl}/api/admin/settings?franchiseId=77`);
+    assert.equal(get.status, 200);
+    const { settings } = await get.json();
+    assert.equal(settings.franchiseId, 15);
+    assert.equal(settings.clockInTimeSnapRequired, true);
+    assert.equal(settings.clockInTimeSnapEnabled, true);
+
+    const patch = await fetch(`${baseUrl}/api/admin/settings`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ franchiseId: 77, clockInTimeSnapEnabled: false, timeOffNoticeRequired: false })
+    });
+    assert.equal(patch.status, 409);
+    assert.match((await patch.json()).error, /time snap is required/i);
+    assert.equal(harness.lastUpdatedFranchiseId(), null);
+  });
+});
+
+test('a selector admin can change other settings on a mandatory franchise and disable snapping elsewhere', async () => {
+  const harness = createPool([6, 7].map(franchiseid => ({
+    franchiseid, auto_clock_out_enabled: true, clock_in_time_snap_enabled: franchiseid === 7,
+    time_off_notice_required: true
+  })));
+  setPostgresPoolOverride(harness.pool as never);
+  await withServer(createApp({ accountType: 'ADMIN', accountId: 10, franchiseId: 1 }), async (baseUrl) => {
+    const update = (body: object) => fetch(`${baseUrl}/api/admin/settings`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    assert.equal((await update({ franchiseId: 6, clockInTimeSnapEnabled: false })).status, 409);
+    const patch = await update({ franchiseId: 6, timeOffNoticeRequired: false });
+    assert.equal(patch.status, 200);
+    const { settings } = await patch.json();
+    assert.equal(settings.clockInTimeSnapRequired, true);
+    assert.equal(settings.clockInTimeSnapEnabled, true);
+    assert.equal(settings.autoClockOutEnabled, true);
+    assert.equal(settings.timeOffNoticeRequired, false);
+    assert.equal(harness.rows.get(6)?.clock_in_time_snap_enabled, true);
+    assert.equal((await update({ franchiseId: 7, clockInTimeSnapEnabled: false })).status, 200);
+    assert.equal(harness.rows.get(7)?.clock_in_time_snap_enabled, false);
   });
 });
 
