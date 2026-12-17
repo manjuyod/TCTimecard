@@ -52,7 +52,7 @@ Auth:
 
 Franchise settings (admin only):
 - `GET /api/admin/settings?franchiseId=...`
-- `PATCH /api/admin/settings` (partial body: `{ franchiseId, autoClockOutEnabled?, clockInTimeSnapEnabled? }`; at least one setting is required)
+- `PATCH /api/admin/settings` accepts a franchise ID and at least one of `autoClockOutEnabled`, `clockInTimeSnapEnabled`, or `timeOffNoticeRequired`. Both settings endpoints return the effective `clockInTimeSnapEnabled` value and a read-only `clockInTimeSnapRequired` flag.
 
 Pay periods:
 - `GET /api/pay-period/current`
@@ -215,9 +215,11 @@ The preflight also verifies the shared PTO, persistent discovery/decision, adjus
 
 ### Franchise Time Snap
 
-- Time Snap is off by default and is enabled per franchise under `/admin/settings`.
-- Each clock-in is rounded to the nearest quarter-hour using the neutral minute rule: offsets `0` through `7` round down and offsets `8` through `14` round up. The rule applies at `:00`, `:15`, `:30`, and `:45` without consulting the MSSQL schedule.
-- The snapped quarter-hour is the official `time_entry_sessions.start_at`. Audit metadata retains the server-detected minute, whether Time Snap changed it, and the snap target. Breaks cannot start before a future snapped start, and clock-out must be at least one minute after it.
+- Time Snap is required for franchises **6, 11, 15, 16, 57, 60, 103, and 110**. The [settings service](server/services/franchiseSettings.ts) enforces the rule even if the stored flag is false or the row is missing. Other franchises default to off and can change the setting under `/admin/settings`.
+- Required franchises see Time Snap checked and disabled. Attempts to disable it through the settings API return HTTP 409 and leave the whole request unapplied. Other settings remain editable.
+- With Time Snap on, tutor clock-ins and clock-outs round to the nearest quarter-hour. Offsets `0` through `7` round down and offsets `8` through `14` round up. The rule applies at `:00`, `:15`, `:30`, and `:45` independently of the schedule.
+- Sessions store the official rounded times. Audit metadata retains the detected minute, whether Time Snap changed it, and the snap target. Breaks cannot start before a future snapped start, and clock-out must be at least one minute after it.
+- The rule takes effect on each new punch. It leaves earlier entries, manual time entry, admin corrections, breaks, and scheduled automatic clock-outs unchanged.
 
 Clock state model (Postgres):
 - `public.time_entry_days.clock_state`: `0 = clocked out`, `1 = clocked in` (default `0`).
@@ -249,7 +251,7 @@ MSSQL tables/fields referenced by the API:
 ## How to test (manual QA)
 Clock in/out:
 1. Tutor dashboard → Clock → `Clock In` (creates an open session with server time truncated to the minute; when Time Snap is enabled, the start is rounded to the nearest quarter-hour).
-2. `Clock Out` (closes the open session with server time truncated to the minute).
+2. `Clock Out` closes the open session using server time to the minute and applies the same Time Snap rule as clock-in.
 3. If the day still has scheduled blocks remaining, choose:
    - **Break** (do not finalize), or
    - **Ending early** (finalize submits with a signed schedule snapshot; auto-approves when minute totals match, otherwise routes to pending).

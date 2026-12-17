@@ -178,7 +178,7 @@ export function AppShell({ navItems, role, userName, onLogout, children }: AppSh
         <div className="space-y-2">{renderNavItems()}</div>
       </aside>
 
-      <div className="flex min-h-screen flex-1 flex-col md:pl-20 lg:pl-64">
+      <div className={cn('flex min-h-screen min-w-0 flex-1 flex-col', isCollapsed ? 'md:pl-20' : 'md:pl-64')}>
         <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b bg-card/80 px-4 backdrop-blur supports-[backdrop-filter]:bg-card/70 md:px-6">
           <div className="flex items-center gap-3">
             <Button
