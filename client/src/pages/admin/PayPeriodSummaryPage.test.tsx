@@ -108,7 +108,38 @@ it('refreshes the first draft, then keeps the successful franchise and date afte
   ]);
 });
 
-it.each(['', '0', '-1', '1.5', 'abc', '9007199254740992'])(
+it('blocks copying or downloading the previous report during a franchise switch', async () => {
+  sessionFranchiseId = 1;
+  let finishSwitch!: (response: Response) => void;
+  globalThis.fetch = async (input) => {
+    if (String(input).includes('franchiseId=26')) {
+      return new Promise((resolve) => { finishSwitch = resolve; });
+    }
+    return new Response(JSON.stringify(franchise15Summary));
+  };
+  render(<PayPeriodSummaryPage />);
+  const franchise = screen.getByPlaceholderText('e.g. 101');
+  const apply = screen.getByRole('button', { name: 'Apply filters' });
+  const copy = screen.getByRole('button', { name: 'Copy table' });
+  const download = screen.getByRole('button', { name: 'Export' });
+  fireEvent.change(franchise, { target: { value: '15' } });
+  fireEvent.click(apply);
+  await screen.findByText('Rivera, Alex');
+  expect(copy).toBeEnabled();
+  expect(download).toBeEnabled();
+
+  fireEvent.change(franchise, { target: { value: '26' } });
+  fireEvent.click(apply);
+  await waitFor(() => expect(finishSwitch).toBeTypeOf('function'));
+  expect(copy).toBeDisabled();
+  expect(download).toBeDisabled();
+  await act(async () => finishSwitch(new Response('Unavailable', { status: 503 })));
+  await screen.findByText('Rivera, Alex');
+  expect(copy).toBeEnabled();
+  expect(download).toBeEnabled();
+});
+
+it.each(['', '0', '-1', '1.5', 'abc', '0x10', '1e2', '9007199254740992'])(
   'rejects invalid franchise ID "%s" before requesting a report',
   async (value) => {
     sessionFranchiseId = 1;

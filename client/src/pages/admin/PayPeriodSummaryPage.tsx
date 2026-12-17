@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AdminLegacySummaryRow,
   AdminSummaryDetailRow,
   AdminSummaryRow,
   PayPeriod,
@@ -45,7 +44,6 @@ export function PayPeriodSummaryPage(): JSX.Element {
   const [franchiseInput, setFranchiseInput] = useState<string>(
     sessionFranchiseId !== null ? String(sessionFranchiseId) : ''
   );
-  const [franchiseId, setFranchiseId] = useState<number | null>(sessionFranchiseId);
   const [picker, setPicker] = useState<PickerOption>('current');
   const [customDate, setCustomDate] = useState('');
   const [exportFormat, setExportFormat] = useState<PayPeriodExportFormat>('xlsx');
@@ -63,9 +61,10 @@ export function PayPeriodSummaryPage(): JSX.Element {
 
   const validateFranchise = (): number | null => {
     if (!selectorAllowed) return sessionFranchiseId;
-    const parsed = Number(franchiseInput);
-    if (!Number.isFinite(parsed)) {
-      setError('Franchise ID is required.');
+    const input = franchiseInput.trim();
+    const parsed = Number(input);
+    if (!/^\d+$/.test(input) || !Number.isSafeInteger(parsed) || parsed <= 0) {
+      setError('Franchise ID must be a positive integer.');
       return null;
     }
     return parsed;
@@ -87,10 +86,8 @@ export function PayPeriodSummaryPage(): JSX.Element {
     return { ok: true, forDate: base.toISOString().slice(0, 10) };
   };
 
-  const resolveSelection = async (
-    forcedFranchiseId?: number | null
-  ): Promise<{ franchiseId: number; forDate: string | null } | null> => {
-    const id = forcedFranchiseId ?? validateFranchise();
+  const resolveSelection = async (): Promise<AppliedSelection | null> => {
+    const id = validateFranchise();
     if (id === null) return null;
 
     const resolved = await resolveForDate(id);
@@ -99,23 +96,19 @@ export function PayPeriodSummaryPage(): JSX.Element {
     return { franchiseId: id, forDate: resolved.forDate };
   };
 
-  const load = async (forcedFranchiseId?: number | null) => {
+  const load = async (selectionToRefresh: AppliedSelection | null = null) => {
     const request = ++summaryRequest.current;
     summaryBusy.current = true;
     setLoading(true);
     setError(null);
 
     try {
-      const selection = await resolveSelection(forcedFranchiseId);
+      const selection = selectionToRefresh ?? await resolveSelection();
       if (!selection || request !== summaryRequest.current) return;
-      setFranchiseId(selection.franchiseId);
       setSelectedTutor(null);
       setDetailError(null);
       setDetailCache({});
-      const result = await fetchPayPeriodSummary({
-        franchiseId: selection.franchiseId,
-        forDate: selection.forDate
-      });
+      const result = await fetchPayPeriodSummary(selection);
       if (request !== summaryRequest.current) return;
       setRows(result.rows);
       setPayPeriod(result.payPeriod);
@@ -133,34 +126,10 @@ export function PayPeriodSummaryPage(): JSX.Element {
     }
   };
 
-  const getDisplayedSelection = async (): Promise<AppliedSelection | null> => activeSelection ?? resolveSelection();
-
-  const fetchLegacyExportRows = async (): Promise<AdminLegacySummaryRow[] | null> => {
-    const selection = await getDisplayedSelection();
-    if (!selection) return null;
-
-    const result = await fetchPayPeriodLegacySummaryExport({
-      franchiseId: selection.franchiseId,
-      forDate: selection.forDate
-    });
-    return result.rows;
-  };
-
   useEffect(() => {
-    if (!selectorAllowed) {
-      if (sessionFranchiseId !== null) {
-        setFranchiseInput(String(sessionFranchiseId));
-        setFranchiseId(sessionFranchiseId);
-        void load(sessionFranchiseId);
-      }
-      return;
-    }
-
-    if (selectorAllowed && franchiseId === null && sessionFranchiseId !== null) {
-      setFranchiseInput(String(sessionFranchiseId));
-      setFranchiseId(sessionFranchiseId);
-      void load(sessionFranchiseId);
-    }
+    if (sessionFranchiseId === null) return;
+    setFranchiseInput(String(sessionFranchiseId));
+    if (!selectorAllowed) void load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectorAllowed, sessionFranchiseId]);
 
@@ -236,24 +205,27 @@ export function PayPeriodSummaryPage(): JSX.Element {
     };
   }, [activeSelection, detailCacheKey, detailRows, payPeriod, selectedTutor]);
 
+  const exportSelection = loading || !rows.length ? null : activeSelection;
+
   const copyTable = async () => {
-    const legacyRows = await fetchLegacyExportRows();
-    if (!legacyRows?.length) {
-      toast.error('No legacy summary rows to copy');
-      return;
-    }
-    const header = 'Tutor,Tutoring Hours,Extra Hours,Total Hours';
-    const lines = legacyRows.map(
-      (row) =>
-        [
-          csvEscape(sanitizeSpreadsheetText(`${row.lastName}, ${row.firstName}`)),
-          row.tutoringHours.toFixed(2),
-          row.extraHours.toFixed(2),
-          row.totalHours.toFixed(2)
-        ].join(',')
-    );
-    const text = [header, ...lines].join('\n');
+    if (!exportSelection) return;
     try {
+      const { rows: legacyRows } = await fetchPayPeriodLegacySummaryExport(exportSelection);
+      if (!legacyRows.length) {
+        toast.error('No legacy summary rows to copy');
+        return;
+      }
+      const header = 'Tutor,Tutoring Hours,Extra Hours,Total Hours';
+      const lines = legacyRows.map(
+        (row) =>
+          [
+            csvEscape(sanitizeSpreadsheetText(`${row.lastName}, ${row.firstName}`)),
+            row.tutoringHours.toFixed(2),
+            row.extraHours.toFixed(2),
+            row.totalHours.toFixed(2)
+          ].join(',')
+      );
+      const text = [header, ...lines].join('\n');
       await navigator.clipboard.writeText(text);
       toast.success('Copied summary to clipboard');
     } catch {
@@ -262,13 +234,11 @@ export function PayPeriodSummaryPage(): JSX.Element {
   };
 
   const exportCsv = async () => {
-    const selection = await getDisplayedSelection();
-    if (!selection) return;
+    if (!exportSelection) return;
 
     try {
       const { blob, filename } = await downloadPayPeriodReviewExport({
-        franchiseId: selection.franchiseId,
-        forDate: selection.forDate,
+        ...exportSelection,
         format: exportFormat
       });
       const url = URL.createObjectURL(blob);
@@ -296,10 +266,10 @@ export function PayPeriodSummaryPage(): JSX.Element {
           </p>
         </div>
         <div className="flex gap-2">
-          <Button variant="ghost" onClick={() => void load(franchiseId ?? sessionFranchiseId)}>
+          <Button variant="ghost" onClick={() => void load(selectorAllowed ? activeSelection : null)}>
             Refresh
           </Button>
-          <Button onClick={() => void copyTable()} disabled={!rows.length}>
+          <Button onClick={() => void copyTable()} disabled={!exportSelection}>
             Copy table
           </Button>
           <div className="flex gap-2">
@@ -312,7 +282,7 @@ export function PayPeriodSummaryPage(): JSX.Element {
                 <SelectItem value="csv">CSV (.csv)</SelectItem>
               </SelectContent>
             </Select>
-            <Button variant="outline" onClick={() => void exportCsv()} disabled={!rows.length}>
+            <Button variant="outline" onClick={() => void exportCsv()} disabled={!exportSelection}>
               Export
             </Button>
           </div>
@@ -386,7 +356,7 @@ export function PayPeriodSummaryPage(): JSX.Element {
               <p className="text-sm text-muted-foreground">
                 Load the selected pay period to compare reported CRM hours against approved logged hours.
               </p>
-              <Button onClick={() => void load(franchiseId ?? sessionFranchiseId)} disabled={loading}>
+              <Button onClick={() => void load()} disabled={loading}>
                 {loading ? 'Loading...' : 'Apply filters'}
               </Button>
             </div>
@@ -400,6 +370,7 @@ export function PayPeriodSummaryPage(): JSX.Element {
           <div>
             <CardTitle>Summary</CardTitle>
             <CardDescription>
+              {selectorAllowed && activeSelection && `Franchise ${activeSelection.franchiseId} · `}
               {payPeriod
                 ? `${formatDateOnly(payPeriod.startDate)} - ${formatDateOnly(payPeriod.endDate)} (${payPeriod.periodType})`
                 : 'Select a franchise and period to load.'}
